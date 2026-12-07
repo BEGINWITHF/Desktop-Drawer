@@ -591,7 +591,7 @@ public partial class MainWindow
         // ongoing animation does not jump back to the previous target.
         SetIndicatorPosition(currentX);
 
-        TimeSpan duration = TimeSpan.FromMilliseconds(260);
+        TimeSpan duration = TimeSpan.FromMilliseconds(240);
 
         var indicatorAnimation = new DoubleAnimation(currentX, targetX, duration)
         {
@@ -618,13 +618,7 @@ public partial class MainWindow
     /// The reference motion is a damped spring: a quick glide with a small
     /// overshoot that settles in roughly a third of a second.
     /// </summary>
-    private static SpringEase CreateSpring() => new()
-    {
-        Stiffness = 240,
-        Damping = 24,
-        Seconds = 0.26,
-        EasingMode = EasingMode.EaseIn
-    };
+    private static SpringEase CreateSpring() => CreatePageSpring(0.24);
 
     /// <summary>
     /// Pins the pill and its clip window at the same position, so the contrast

@@ -31,6 +31,18 @@ public sealed class SpringEase : EasingFunctionBase
             typeof(SpringEase),
             new PropertyMetadata(0.4));
 
+    /// <summary>
+    /// Initial velocity divided by the remaining distance, in 1/s. The gesture
+    /// settle passes the finger velocity here so the page keeps moving at the
+    /// same speed on release instead of restarting from rest.
+    /// </summary>
+    public static readonly DependencyProperty InitialVelocityRatioProperty =
+        DependencyProperty.Register(
+            nameof(InitialVelocityRatio),
+            typeof(double),
+            typeof(SpringEase),
+            new PropertyMetadata(0.0));
+
     /// <summary>Spring constant k. Higher values settle faster and feel snappier.</summary>
     public double Stiffness
     {
@@ -54,6 +66,12 @@ public sealed class SpringEase : EasingFunctionBase
     {
         get => (double)GetValue(SecondsProperty);
         set => SetValue(SecondsProperty, value);
+    }
+
+    public double InitialVelocityRatio
+    {
+        get => (double)GetValue(InitialVelocityRatioProperty);
+        set => SetValue(InitialVelocityRatioProperty, value);
     }
 
     protected override Freezable CreateInstanceCore() => new SpringEase();
@@ -84,7 +102,8 @@ public sealed class SpringEase : EasingFunctionBase
 
         if (Math.Abs(zeta - 1) < 1e-6)
         {
-            return 1 - Math.Exp(-w0 * t) * (1 + (w0 * t));
+            double ratio = InitialVelocityRatio;
+            return 1 - Math.Exp(-w0 * t) * (1 + ((w0 + ratio) * t));
         }
 
         double root = Math.Sqrt((zeta * zeta) - 1);

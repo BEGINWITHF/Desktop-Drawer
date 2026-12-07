@@ -19,12 +19,12 @@ internal sealed class HorizontalWheelHook : IDisposable
 
     private readonly IntPtr _owner;
     private readonly Dispatcher _dispatcher;
-    private readonly Action<int> _onSwipe;
+    private readonly Action<int, long> _onSwipe;
     private readonly HookProc _callback;
 
     private IntPtr _hook;
 
-    public HorizontalWheelHook(IntPtr owner, Dispatcher dispatcher, Action<int> onSwipe)
+    public HorizontalWheelHook(IntPtr owner, Dispatcher dispatcher, Action<int, long> onSwipe)
     {
         _owner = owner;
         _dispatcher = dispatcher;
@@ -69,7 +69,9 @@ internal sealed class HorizontalWheelHook : IDisposable
             return CallNextHookEx(_hook, code, wParam, lParam);
         }
 
-        _dispatcher.BeginInvoke(DispatcherPriority.Input, () => _onSwipe(delta));
+        _dispatcher.BeginInvoke(
+            DispatcherPriority.Input,
+            () => _onSwipe(delta, data.Time));
 
         // Let the original event continue; the page change is deferred until
         // the gesture settles, so the system never sees a mid-gesture layout.

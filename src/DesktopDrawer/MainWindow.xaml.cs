@@ -72,6 +72,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private bool _refreshQueued;
     private string? _queuedSelectPath;
     private bool _updatingPage;
+    private bool _pagerUpdateSuspended;
     private bool _initializingSettings = true;
     private bool _syncingIconToggles;
     private bool _desktopIconsChanged;
@@ -189,6 +190,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             Interval = TimeSpan.FromMilliseconds(PageStepGate.StepIntervalMilliseconds)
         };
         _wheelStepTimer.Tick += WheelStepTimer_Tick;
+        _pageSwipeEndTimer.Tick += PageSwipeEndTimer_Tick;
 
         InitializeComponent();
         DataContext = this;
@@ -449,7 +451,17 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         // stream that drives paging.
         if (_touchpadContacts.Track(message, wParam))
         {
+            bool wasDown = _touchpadContacts.FingersDown;
             _swipeGesture.SetContact(_touchpadContacts.FingersDown, Environment.TickCount64);
+
+            if (!wasDown && _touchpadContacts.FingersDown)
+            {
+                OnTouchpadContactsPressed();
+            }
+            else if (wasDown && !_touchpadContacts.FingersDown)
+            {
+                OnTouchpadContactsReleased();
+            }
         }
 
         return IntPtr.Zero;
@@ -488,7 +500,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         }));
     }
 
-    private void HandleHorizontalWheel(int delta)
+    private void HandleHorizontalWheel(int delta, long timestamp)
     {
         _lastHorizontalInputAt = Environment.TickCount64;
 
@@ -498,9 +510,15 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             return;
         }
 
-        // One swipe, one page: the gesture commits on the first accumulated
-        // threshold and ignores the rest of the stream, including the inertia
-        // tail, until the fingers stop.
+        // Touchpads with contact tracking use the continuous preview. Without
+        // contact messages the same preview runs with a quiet-period end, which
+        // also keeps the inertia tail from starting a second gesture.
+        if (_touchpadContacts.Available)
+        {
+            HandleTouchpadSwipeDelta(delta, timestamp);
+            return;
+        }
+
         int direction = _swipeGesture.Observe(delta, Environment.TickCount64);
         if (direction != 0)
         {
@@ -947,6 +965,46 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             _updatingPage = false;
         }
 
+        if (!_pagerUpdateSuspended)
+        {
+            ApplyPagerPageState(slice, pageCount);
+        }
+
+        RefreshSelectionPills();
+
+        UpdateEmptyState(pageItems.Count);
+        UpdateSummary();
+
+        // Pages switch instantly. The old fade and slide animation could leave
+        // item labels blank for a moment, so the grid is always reset to a fully
+        // visible, untranslated state.
+        PageList.BeginAnimation(OpacityProperty, null);
+        PageList.Opacity = 1;
+
+        if (PageList.RenderTransform is TranslateTransform transform)
+        {
+            transform.BeginAnimation(TranslateTransform.XProperty, null);
+            transform.X = 0;
+        }
+
+        _ = LoadVisibleIconsAsync(pageItems);
+
+        // Selection restored by a refresh or a page change happens while
+        // _updatingPage is set, so the change handler skips the expansion pass.
+        if (_hasLoadedOnce)
+        {
+            PageList.UpdateLayout();
+            UpdateExpandedLabel();
+        }
+    }
+
+    /// <summary>
+    /// Applies the page label, dot row and arrow state. Page transitions suspend
+    /// this until the slide is ready, so the pager does not finish before the
+    /// icons start moving.
+    /// </summary>
+    private void ApplyPagerPageState(PageSlice slice, int pageCount)
+    {
         ShowPageDots = pageCount > 1;
 
         if (ShowPageDots)
@@ -980,35 +1038,10 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         }
 
         SchedulePagerUpdate();
-        RefreshSelectionPills();
 
         CurrentPageLabel = BuildPageLabel(slice, pageCount);
         PrevButton.IsEnabled = _pageIndex > 0;
         NextButton.IsEnabled = _pageIndex < pageCount - 1;
-        UpdateEmptyState(pageItems.Count);
-        UpdateSummary();
-
-        // Pages switch instantly. The old fade and slide animation could leave
-        // item labels blank for a moment, so the grid is always reset to a fully
-        // visible, untranslated state.
-        PageList.BeginAnimation(OpacityProperty, null);
-        PageList.Opacity = 1;
-
-        if (PageList.RenderTransform is TranslateTransform transform)
-        {
-            transform.BeginAnimation(TranslateTransform.XProperty, null);
-            transform.X = 0;
-        }
-
-        _ = LoadVisibleIconsAsync(pageItems);
-
-        // Selection restored by a refresh or a page change happens while
-        // _updatingPage is set, so the change handler skips the expansion pass.
-        if (_hasLoadedOnce)
-        {
-            PageList.UpdateLayout();
-            UpdateExpandedLabel();
-        }
     }
 
     private async Task LoadVisibleIconsAsync(List<DesktopItem> items)
@@ -1156,6 +1189,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private void ResetPagePaging()
     {
+        CancelPageSwipe();
+
         // The page set changed, so queued steps from the old set are meaningless.
         _wheelStepGate.Reset();
         _swipeGesture.Reset();
@@ -1164,6 +1199,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private void GoToPage(int targetPage, bool lightweight = false)
     {
+        CancelPageSwipe();
+
         int target = Math.Clamp(targetPage, 0, Math.Max(0, _pageCount - 1));
         if (target == _pageIndex)
         {
@@ -1177,8 +1214,10 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         // no item container is rendered or measured during the animation.
         BitmapSource? outgoing = CapturePageBitmap();
 
+        _pagerUpdateSuspended = true;
         _pageIndex = target;
         UpdatePage(rebuildPages: false);
+        _pagerUpdateSuspended = false;
 
         BitmapSource? incoming = null;
 
@@ -1187,6 +1226,9 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             PageList.UpdateLayout();
             incoming = CapturePageBitmap();
         }
+
+        // Start the pager label/dots and the icon slide in the same frame.
+        ApplyPagerPageState(_pages[_pageIndex], _pageCount);
 
         if (outgoing is not null && incoming is not null)
         {
@@ -1252,8 +1294,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         bool rapid = now - _lastPageChangeAt < 300;
         _lastPageChangeAt = now;
 
-        TimeSpan duration = TimeSpan.FromMilliseconds(rapid ? 120 : 190);
-        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        TimeSpan duration = TimeSpan.FromMilliseconds(rapid ? 200 : 240);
+        var ease = CreatePageSpring(duration.TotalSeconds);
 
         var outgoingSlide = new DoubleAnimation(0, -direction * width, duration)
         {
@@ -1380,8 +1422,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
         int token = ++_pageAnimationToken;
 
-        double fadeMs = lightweight ? 70 : 90;
-        double slideMs = lightweight ? 110 : 140;
+        double fadeMs = lightweight ? 90 : 120;
+        double slideMs = lightweight ? 180 : 240;
 
         var fade = new DoubleAnimation(startOpacity, 1, TimeSpan.FromMilliseconds(fadeMs))
         {
@@ -1389,7 +1431,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         };
         var slide = new DoubleAnimation(offset, 0, TimeSpan.FromMilliseconds(slideMs))
         {
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+            EasingFunction = CreatePageSpring(slideMs / 1000.0)
         };
 
         slide.Completed += (_, _) =>
