@@ -947,7 +947,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             _updatingPage = false;
         }
 
-        ShowPageDots = pageCount > 1 && pageCount <= 12;
+        ShowPageDots = pageCount > 1;
 
         if (ShowPageDots)
         {
